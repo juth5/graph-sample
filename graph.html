@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>インタラクティブグラフ</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, sans-serif;
+            background: #0f0e17;
+            color: #fffffe;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            min-height: 100vh;
+            padding: 40px 20px;
+        }
+
+        h1 {
+            font-size: 1.5rem;
+            font-weight: 600;
+            margin-bottom: 24px;
+            color: #a7c7e7;
+            letter-spacing: 0.04em;
+        }
+
+        .wrapper {
+            background: #1a1a2e;
+            border-radius: 16px;
+            padding: 24px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+            width: 100%;
+            max-width: 860px;
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            border-radius: 8px;
+            cursor: crosshair;
+        }
+
+        .status {
+            margin-top: 12px;
+            display: flex;
+            align-items: center;
+            gap: 20px;
+            padding: 10px 14px;
+            background: #0f1923;
+            border-radius: 8px;
+            font-size: 0.83rem;
+            color: #7a8394;
+        }
+
+        .pt { display: flex; align-items: center; gap: 7px; }
+
+        .dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+        .dot.a { background: #ff6b6b; }
+        .dot.b { background: #ffd166; }
+
+        .hover-val { margin-left: auto; font-size: 0.78rem; color: #4a5568; }
+
+        .guide {
+            margin-top: 8px;
+            font-size: 0.78rem;
+            color: #4a5568;
+            text-align: center;
+        }
+
+        .controls {
+            display: flex;
+            gap: 10px;
+            margin-top: 12px;
+            justify-content: flex-end;
+        }
+
+        button {
+            padding: 9px 22px;
+            border-radius: 8px;
+            border: none;
+            cursor: pointer;
+            font-size: 0.88rem;
+            font-weight: 500;
+            transition: all 0.15s;
+        }
+
+        #btnChange {
+            background: #e94560;
+            color: #fff;
+        }
+        #btnChange:disabled {
+            background: #3a3a4a;
+            color: #555;
+            cursor: not-allowed;
+        }
+        #btnChange:not(:disabled):hover { background: #c73652; transform: translateY(-1px); }
+
+        #btnReset {
+            background: #16213e;
+            color: #a7c7e7;
+            border: 1px solid #2a3f6a;
+        }
+        #btnReset:hover { background: #1e2d50; transform: translateY(-1px); }
+
+        #btnClear {
+            background: #16213e;
+            color: #8892a4;
+            border: 1px solid #2a3040;
+        }
+        #btnClear:hover { background: #1a2030; }
+    </style>
+</head>
+<body>
+    <h1>インタラクティブ グラフ</h1>
+    <div class="wrapper">
+        <canvas id="g"></canvas>
+        <div class="status">
+            <div class="pt"><div class="dot a"></div><span id="s1">始点: 未選択</span></div>
+            <div class="pt"><div class="dot b"></div><span id="s2">終点: 未選択</span></div>
+            <span class="hover-val" id="hv"></span>
+        </div>
+        <p class="guide">グラフ上をクリックして始点・終点を選択 → 「変更」でその区間をX軸に拡大表示</p>
+        <div class="controls">
+            <button id="btnClear">選択クリア</button>
+            <button id="btnReset">リセット</button>
+            <button id="btnChange" disabled>変更</button>
+        </div>
+    </div>
+
+<script>
+const canvas = document.getElementById('g');
+const ctx = canvas.getContext('2d');
+const DPR = Math.min(window.devicePixelRatio || 1, 2);
+let W, H;
+const pad = { t: 40, r: 32, b: 52, l: 64 };
+
+// --- Sample data ---
+const rawData = [];
+for (let i = 0; i <= 600; i++) {
+    const x = i * 20 / 600;
+    const y = Math.sin(x) * 3.2
+            + Math.sin(x * 2.3 + 0.8) * 1.9
+            + Math.cos(x * 0.45 + 0.5) * 2.6
+            + Math.sin(x * 5) * 0.5;
+    rawData.push({ x, y });
+}
+const X0 = rawData[0].x;
+const XN = rawData[rawData.length - 1].x;
+
+let vxMin = X0, vxMax = XN;
+let picks = [];   // up to 2 selected x values
+let hx = null;   // hover x
+
+// --- Data helpers ---
+function interpY(x) {
+    if (x < rawData[0].x || x > rawData[rawData.length - 1].x) return null;
+    let lo = 0, hi = rawData.length - 1;
+    while (hi - lo > 1) {
+        const m = (lo + hi) >> 1;
+        if (rawData[m].x <= x) lo = m; else hi = m;
+    }
+    const t = (x - rawData[lo].x) / (rawData[hi].x - rawData[lo].x);
+    return rawData[lo].y + t * (rawData[hi].y - rawData[lo].y);
+}
+
+function visData() {
+    return rawData.filter(d => d.x >= vxMin && d.x <= vxMax);
+}
+
+function yRange(data) {
+    let mn = Infinity, mx = -Infinity;
+    for (const d of data) {
+        if (d.y < mn) mn = d.y;
+        if (d.y > mx) mx = d.y;
+    }
+    if (!isFinite(mn)) return { y0: -1, y1: 1 };
+    const p = Math.max((mx - mn) * 0.15, 0.5);
+    return { y0: mn - p, y1: mx + p };
+}
+
+function niceTicks(min, max, n = 6) {
+    const raw = (max - min) / n;
+    const mag = Math.pow(10, Math.floor(Math.log10(Math.abs(raw) || 1)));
+    const norm = raw / mag;
+    const step = norm < 1.5 ? mag : norm < 3.5 ? 2 * mag : norm < 7.5 ? 5 * mag : 10 * mag;
+    const start = Math.ceil(min / step) * step;
+    const ticks = [];
+    for (let t = start; t <= max + step * 1e-6; t += step)
+        ticks.push(parseFloat(t.toFixed(12)));
+    return ticks;
+}
+
+// --- Coordinate transforms ---
+function cx(x)        { return pad.l + (x - vxMin) / (vxMax - vxMin) * (W - pad.l - pad.r); }
+function cy(y, y0, y1){ return pad.t + (1 - (y - y0) / (y1 - y0)) * (H - pad.t - pad.b); }
+function dx(canvasX)  { return vxMin + (canvasX - pad.l) / (W - pad.l - pad.r) * (vxMax - vxMin); }
+
+function fmt(n) {
+    if (Number.isInteger(n)) return String(n);
+    const s = n.toFixed(3);
+    return s.replace(/\.?0+$/, '');
+}
+
+function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.arcTo(x + w, y,     x + w, y + r,     r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+    ctx.lineTo(x + r, y + h);
+    ctx.arcTo(x,     y + h, x,     y + h - r, r);
+    ctx.lineTo(x, y + r);
+    ctx.arcTo(x, y,         x + r, y,         r);
+    ctx.closePath();
+}
+
+// --- Draw ---
+function draw() {
+    const vis = visData();
+    const { y0, y1 } = yRange(vis);
+    const pw = W - pad.l - pad.r;
+    const ph = H - pad.t - pad.b;
+
+    ctx.clearRect(0, 0, W, H);
+
+    // Background gradient
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#0d1117');
+    bg.addColorStop(1, '#111827');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+
+    // Plot area background
+    ctx.fillStyle = 'rgba(255,255,255,0.018)';
+    ctx.fillRect(pad.l, pad.t, pw, ph);
+
+    const fs = Math.round(11 * W / 800);
+    ctx.font = `${fs}px Segoe UI, sans-serif`;
+
+    // X grid & ticks
+    ctx.textBaseline = 'top';
+    ctx.textAlign = 'center';
+    for (const tx of niceTicks(vxMin, vxMax, 7)) {
+        if (tx < vxMin - 1e-9 || tx > vxMax + 1e-9) continue;
+        const x = cx(tx);
+        ctx.strokeStyle = 'rgba(255,255,255,0.055)';
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(x, pad.t); ctx.lineTo(x, pad.t + ph); ctx.stroke();
+        ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+        ctx.beginPath(); ctx.moveTo(x, pad.t + ph); ctx.lineTo(x, pad.t + ph + 5); ctx.stroke();
+        ctx.fillStyle = '#7a8a9e';
+        ctx.fillText(fmt(tx), x, pad.t + ph + 8);
+    }
+
+    // Y grid & ticks
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'right';
+    for (const ty of niceTicks(y0, y1, 6)) {
+        if (ty < y0 - 1e-9 || ty > y1 + 1e-9) continue;
+        const y = cy(ty, y0, y1);
+        ctx.strokeStyle = 'rgba(255,255,255,0.055)';
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(pad.l + pw, y); ctx.stroke();
+        ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+        ctx.beginPath(); ctx.moveTo(pad.l - 5, y); ctx.lineTo(pad.l, y); ctx.stroke();
+        ctx.fillStyle = '#7a8a9e';
+        ctx.fillText(fmt(ty), pad.l - 8, y);
+    }
+
+    // y=0 reference line
+    if (y0 < 0 && y1 > 0) {
+        const y = cy(0, y0, y1);
+        ctx.strokeStyle = 'rgba(255,255,255,0.13)';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(pad.l + pw, y); ctx.stroke();
+        ctx.setLineDash([]);
+    }
+
+    // Axes border
+    ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(pad.l, pad.t, pw, ph);
+
+    // Selection region highlight
+    if (picks.length === 2) {
+        const lx = cx(Math.min(picks[0], picks[1]));
+        const rx = cx(Math.max(picks[0], picks[1]));
+        ctx.fillStyle = 'rgba(255, 200, 60, 0.08)';
+        ctx.fillRect(lx, pad.t, rx - lx, ph);
+        ctx.strokeStyle = 'rgba(255, 200, 60, 0.2)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(lx, pad.t, rx - lx, ph);
+    }
+
+    // Clip to plot area
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(pad.l, pad.t, pw, ph);
+    ctx.clip();
+
+    // Gradient fill under curve
+    if (vis.length > 1) {
+        const grd = ctx.createLinearGradient(0, pad.t, 0, pad.t + ph);
+        grd.addColorStop(0, 'rgba(79, 195, 247, 0.25)');
+        grd.addColorStop(1, 'rgba(79, 195, 247, 0.01)');
+        const baseY = cy(Math.max(y0, Math.min(0, y1)), y0, y1);
+        ctx.beginPath();
+        vis.forEach((d, i) => {
+            const x = cx(d.x), y = cy(d.y, y0, y1);
+            if (i === 0) { ctx.moveTo(x, baseY); ctx.lineTo(x, y); }
+            else ctx.lineTo(x, y);
+        });
+        const last = vis[vis.length - 1];
+        ctx.lineTo(cx(last.x), baseY);
+        ctx.closePath();
+        ctx.fillStyle = grd;
+        ctx.fill();
+    }
+
+    // Graph line
+    ctx.beginPath();
+    ctx.strokeStyle = '#4fc3f7';
+    ctx.lineWidth = 2.5;
+    ctx.lineJoin = 'round';
+    vis.forEach((d, i) => {
+        const x = cx(d.x), y = cy(d.y, y0, y1);
+        i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+
+    ctx.restore();
+
+    // Pick markers
+    const pickColors = ['#ff6b6b', '#ffd166'];
+    const pickLabels = ['始点', '終点'];
+    picks.forEach((px, i) => {
+        const py = interpY(px);
+        if (py === null) return;
+        const x = cx(px);
+        const y = Math.max(pad.t, Math.min(pad.t + ph, cy(py, y0, y1)));
+
+        // Dashed vertical line
+        ctx.strokeStyle = pickColors[i];
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([5, 4]);
+        ctx.globalAlpha = 0.8;
+        ctx.beginPath();
+        ctx.moveTo(x, pad.t);
+        ctx.lineTo(x, pad.t + ph);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+
+        // Circle on line
+        ctx.beginPath();
+        ctx.arc(x, y, 7, 0, Math.PI * 2);
+        ctx.fillStyle = pickColors[i];
+        ctx.fill();
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        // Label above plot area
+        ctx.fillStyle = pickColors[i];
+        ctx.font = `bold ${Math.round(11 * W / 800)}px Segoe UI, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        ctx.fillText(pickLabels[i], x, pad.t - 5);
+    });
+
+    // Hover indicator
+    if (hx !== null && hx >= vxMin && hx <= vxMax) {
+        const hy = interpY(hx);
+        if (hy !== null) {
+            const x = cx(hx);
+            const y = cy(hy, y0, y1);
+
+            ctx.strokeStyle = 'rgba(255,255,255,0.2)';
+            ctx.lineWidth = 1;
+            ctx.setLineDash([3, 4]);
+            ctx.beginPath();
+            ctx.moveTo(x, pad.t);
+            ctx.lineTo(x, pad.t + ph);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            ctx.beginPath();
+            ctx.arc(x, y, 4, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(255,255,255,0.75)';
+            ctx.fill();
+
+            // Tooltip
+            const label = `x: ${fmt(hx)}   y: ${fmt(hy)}`;
+            ctx.font = `${Math.round(11 * W / 800)}px Segoe UI, sans-serif`;
+            const tw = ctx.measureText(label).width;
+            let tx = x + 13;
+            if (tx + tw + 14 > W - pad.r) tx = x - tw - 18;
+            const ttop = Math.max(pad.t + 6, y - 25);
+
+            ctx.fillStyle = 'rgba(8, 16, 30, 0.88)';
+            roundRect(tx - 5, ttop, tw + 12, 22, 4);
+            ctx.fill();
+            ctx.fillStyle = '#c8d8e8';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(label, tx + 1, ttop + 11);
+        }
+    }
+}
+
+// --- UI update ---
+function updateUI() {
+    document.getElementById('s1').textContent =
+        picks[0] != null ? `始点: x = ${fmt(picks[0])}` : '始点: 未選択';
+    document.getElementById('s2').textContent =
+        picks[1] != null ? `終点: x = ${fmt(picks[1])}` : '終点: 未選択';
+    document.getElementById('btnChange').disabled = picks.length < 2;
+}
+
+// --- Event helpers ---
+function clientToCanvas(e) {
+    const r = canvas.getBoundingClientRect();
+    return {
+        x: (e.clientX - r.left) * (W / r.width),
+        y: (e.clientY - r.top)  * (H / r.height)
+    };
+}
+
+function inPlot(x, y) {
+    return x >= pad.l && x <= W - pad.r && y >= pad.t && y <= H - pad.b;
+}
+
+// --- Events ---
+canvas.addEventListener('mousemove', e => {
+    const { x, y } = clientToCanvas(e);
+    if (inPlot(x, y)) {
+        hx = dx(x);
+        const hy = interpY(hx);
+        if (hy !== null)
+            document.getElementById('hv').textContent = `x: ${fmt(hx)}   y: ${fmt(hy)}`;
+    } else {
+        hx = null;
+        document.getElementById('hv').textContent = '';
+    }
+    draw();
+});
+
+canvas.addEventListener('mouseleave', () => {
+    hx = null;
+    document.getElementById('hv').textContent = '';
+    draw();
+});
+
+canvas.addEventListener('click', e => {
+    const { x, y } = clientToCanvas(e);
+    if (!inPlot(x, y)) return;
+    const dataX = dx(x);
+    if (picks.length >= 2) picks = [dataX];
+    else picks.push(dataX);
+    updateUI();
+    draw();
+});
+
+document.getElementById('btnChange').addEventListener('click', () => {
+    if (picks.length < 2) return;
+    const a = Math.min(picks[0], picks[1]);
+    const b = Math.max(picks[0], picks[1]);
+    if (b - a < 0.001) return;
+    vxMin = a;
+    vxMax = b;
+    picks = [];
+    updateUI();
+    draw();
+});
+
+document.getElementById('btnReset').addEventListener('click', () => {
+    vxMin = X0;
+    vxMax = XN;
+    picks = [];
+    updateUI();
+    draw();
+});
+
+document.getElementById('btnClear').addEventListener('click', () => {
+    picks = [];
+    updateUI();
+    draw();
+});
+
+// --- Init & resize ---
+function init() {
+    const wrapper = canvas.parentElement;
+    W = wrapper.clientWidth - 48;
+    H = Math.round(W * 0.52);
+    canvas.width  = W * DPR;
+    canvas.height = H * DPR;
+    canvas.style.width  = W + 'px';
+    canvas.style.height = H + 'px';
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    draw();
+}
+
+window.addEventListener('resize', init);
+init();
+</script>
+</body>
+</html>
